@@ -3,6 +3,8 @@ import asyncio
 import logging
 import signal
 
+import sentry_sdk
+
 from src.config import Settings
 from src.providers.youtube import YouTubeProvider
 from src.publisher import ensure_exchange, make_broker, publish_message
@@ -53,6 +55,8 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     settings = Settings()
+    if settings.sentry_dsn:
+        sentry_sdk.init(dsn=settings.sentry_dsn, environment="production")
     channel = (args.channel or settings.youtube_channel).lstrip("@")
     if not channel:
         parser.error("--channel is required (or set YOUTUBE_CHANNEL in .env)")

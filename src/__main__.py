@@ -13,6 +13,13 @@ from src.publisher import ensure_exchange, make_broker, publish_message
 logger = logging.getLogger(__name__)
 
 
+def _log_system_message(text: str) -> None:
+    if "no active stream" in text:
+        logger.info("%s", text)
+    else:
+        logger.warning("%s", text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="youtube_consumer",
@@ -41,7 +48,7 @@ async def run(settings: Settings, channel: str) -> None:
             if stop.is_set():
                 break
             if msg.platform == "system":
-                logger.warning("%s", msg.text)
+                _log_system_message(msg.text)
                 continue
             await publish_message(broker, msg, settings)
     finally:

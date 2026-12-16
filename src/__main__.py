@@ -4,6 +4,7 @@ import logging
 import signal
 
 import sentry_sdk
+from sentry_sdk.integrations.logging import LoggingIntegration
 
 from src.config import Settings
 from src.providers.youtube import YouTubeProvider
@@ -56,7 +57,16 @@ def main() -> None:
     args = parser.parse_args()
     settings = Settings()
     if settings.sentry_dsn:
-        sentry_sdk.init(dsn=settings.sentry_dsn, environment="production")
+        sentry_sdk.init(
+            dsn=settings.sentry_dsn,
+            environment="production",
+            integrations=[
+                LoggingIntegration(
+                    level=logging.INFO,
+                    event_level=logging.WARNING,
+                ),
+            ],
+        )
     channel = (args.channel or settings.youtube_channel).lstrip("@")
     if not channel:
         parser.error("--channel is required (or set YOUTUBE_CHANNEL in .env)")

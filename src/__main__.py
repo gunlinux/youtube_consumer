@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 def _log_system_message(text: str) -> None:
-    if "no active stream" in text:
+    if "no active stream" in text or "Unable to parse initial video data" in text:
         logger.info("%s", text)
     else:
         logger.warning("%s", text)

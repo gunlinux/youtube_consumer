@@ -544,6 +544,33 @@ async def test_youtube_messages_yields_system_on_open_chat_failure():
     assert "Unable to parse initial video data" in msgs[0].text
 
 
+def test_resolve_video_url_sends_consent_cookie():
+    provider = YouTubeProvider("gunlinux")
+    seen: dict[str, str] = {}
+
+    class FakeResponse:
+        url = "https://www.youtube.com/watch?v=abc12345678"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b""
+
+    def fake_urlopen(req, timeout=10):
+        seen.update({k.lower(): v for k, v in req.header_items()})
+        return FakeResponse()
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        url = provider._resolve_video_url()
+
+    assert url == "https://www.youtube.com/watch?v=abc12345678"
+    assert "consent=" in seen.get("cookie", "").lower()
+
+
 def test_youtube_live_url_builds_from_channel():
     assert (
         YouTubeProvider("somechannel").live_url

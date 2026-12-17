@@ -457,7 +457,9 @@ class YouTubeProvider:
         req = urllib.request.Request(
             self.live_url,
             headers={
-                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+                "Accept-Language": "en-US,en;q=0.9",
+                "Cookie": "CONSENT=YES+cb; SOCS=CAI",
             },
         )
         try:

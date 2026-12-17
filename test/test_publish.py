@@ -1,7 +1,6 @@
 from datetime import UTC, datetime
 
 import pytest
-from faststream.rabbit import ExchangeType
 
 from src.config import Settings
 from src.domain.message import Message
@@ -23,19 +22,34 @@ def make_message(**overrides) -> Message:
     return Message(**base)
 
 
+class FakeStreamContext:
+    def __init__(self, broker: "FakeBroker") -> None:
+        self._broker = broker
+
+    async def add_stream(self, config, subjects=None) -> None:
+        self._broker.declared_streams.append((config, subjects))
+
+
+class FakeConfig:
+    def __init__(self, broker: "FakeBroker") -> None:
+        self.connection_state = type(
+            "_State", (), {"stream": FakeStreamContext(broker)}
+        )()
+
+
 class FakeBroker:
-    """Duck-typed RabbitBroker stand-in recording declare/publish calls."""
+    """Duck-typed NatsBroker stand-in recording stream declare/publish calls."""
 
     def __init__(self) -> None:
         self.published: list[tuple] = []
-        self.declared_exchanges: list = []
+        self.declared_streams: list[tuple] = []
+        self.config = FakeConfig(self)
 
-    async def publish(self, message, queue="", exchange=None, *, routing_key="", **kw):
-        self.published.append((message, queue, exchange, routing_key))
+    async def connect(self) -> None:
+        return None
 
-    async def declare_exchange(self, exchange):
-        self.declared_exchanges.append(exchange)
-        return exchange
+    async def publish(self, message, subject="", **kwargs) -> None:
+        self.published.append((message, subject, kwargs))
 
 
 def test_to_message_create_maps_fields():
@@ -56,43 +70,43 @@ def test_to_message_create_author_id_falls_back_to_author():
 
 
 @pytest.mark.asyncio
-async def test_ensure_exchange_declares_only_the_exchange():
+async def test_ensure_exchange_declares_stream():
     broker = FakeBroker()
     settings = Settings()
 
     await ensure_exchange(broker, settings)
 
-    assert len(broker.declared_exchanges) == 1
-    exchange = broker.declared_exchanges[0]
-    assert exchange.name == "messages"
-    assert exchange.type == ExchangeType.FANOUT
-    assert exchange.durable is True
-    assert not hasattr(broker, "declared_queues")
-    assert not hasattr(broker, "bound")
+    assert len(broker.declared_streams) == 1
+    config, subjects = broker.declared_streams[0]
+    assert config.name == "CHAT_MESSAGES"
+    assert "chat.messages.>" in (subjects or config.subjects)
+    assert config.max_bytes == 1_073_741_824
+    assert config.max_age == 7 * 24 * 3600
+    assert config.duplicate_window == 120
 
 
 @pytest.mark.asyncio
 async def test_ensure_exchange_honors_configured_name():
     broker = FakeBroker()
-    settings = Settings(amqp_exchange="ex1")
+    settings = Settings(nats_stream="S1")
 
     await ensure_exchange(broker, settings)
 
-    assert broker.declared_exchanges[0].name == "ex1"
+    assert broker.declared_streams[0][0].name == "S1"
 
 
 @pytest.mark.asyncio
-async def test_publish_message_publishes_to_exchange_not_queue():
+async def test_publish_message_publishes_to_subject():
     broker = FakeBroker()
     settings = Settings(youtube_channel="channel")
 
     await publish_message(broker, make_message(), settings)
 
     assert len(broker.published) == 1
-    _payload, queue, exchange, _routing_key = broker.published[0]
-    assert not queue
-    assert exchange.name == "messages"
-    assert exchange.type == ExchangeType.FANOUT
+    _payload, subject, kwargs = broker.published[0]
+    assert subject == "chat.messages.youtube"
+    assert kwargs["stream"] == "CHAT_MESSAGES"
+    assert kwargs["headers"]["Nats-Msg-Id"] == "YOUTUBE:yt-1"
 
 
 @pytest.mark.asyncio

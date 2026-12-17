@@ -1,12 +1,11 @@
-from pydantic import AmqpDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     youtube_channel: str = ""
-    amqp_dsn: AmqpDsn = AmqpDsn("amqp://user:password@localhost:5672")
-    amqp_exchange: str = "messages"
-    amqp_reconnect_delay: float = 5.0
+    nats_url: str = "nats://app:password@localhost:4222"
+    nats_stream: str = "CHAT_MESSAGES"
+    nats_subject: str = "chat.messages.youtube"
     sentry_dsn: str = ""
 
     model_config = SettingsConfigDict(

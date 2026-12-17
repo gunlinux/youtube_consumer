@@ -1,8 +1,14 @@
-"""FastStream (RabbitMQ) publisher for YouTube chat messages."""
+"""FastStream (NATS JetStream) publisher for YouTube chat messages."""
 
 import logging
 
-from faststream.rabbit import ExchangeType, RabbitBroker, RabbitExchange
+from faststream.nats import (
+    DiscardPolicy,
+    NatsBroker,
+    RetentionPolicy,
+    StorageType,
+    StreamConfig,
+)
 
 from src.config import Settings
 from src.domain.message import Message
@@ -10,30 +16,35 @@ from src.models import MessageCreate, Source
 
 logger = logging.getLogger(__name__)
 
+STREAM_SUBJECTS = ["chat.messages.>"]
+STREAM_MAX_BYTES = 1_073_741_824
+STREAM_MAX_AGE = 7 * 24 * 3600
+STREAM_DUPLICATE_WINDOW = 120
 
-def make_broker(settings: Settings) -> RabbitBroker:
-    """Build the RabbitMQ broker, mirroring stream_stats_consumer conventions."""
-    return RabbitBroker(
-        url=str(settings.amqp_dsn),
-        reconnect_interval=settings.amqp_reconnect_delay,
+
+def make_broker(settings: Settings) -> NatsBroker:
+    """Build the NATS broker."""
+    return NatsBroker(
+        servers=settings.nats_url,
         logger=logger,
     )
 
 
-def make_exchange(settings: Settings) -> RabbitExchange:
-    """Build the durable fanout exchange chat messages are published to."""
-    return RabbitExchange(
-        settings.amqp_exchange, type=ExchangeType.FANOUT, durable=True
+async def ensure_exchange(broker: NatsBroker, settings: Settings) -> None:
+    """Ensure the durable chat stream exists before publishing."""
+    await broker.connect()
+    await broker.config.connection_state.stream.add_stream(
+        config=StreamConfig(
+            name=settings.nats_stream,
+            subjects=STREAM_SUBJECTS,
+            max_bytes=STREAM_MAX_BYTES,
+            max_age=STREAM_MAX_AGE,
+            duplicate_window=STREAM_DUPLICATE_WINDOW,
+            retention=RetentionPolicy.LIMITS,
+            discard=DiscardPolicy.OLD,
+            storage=StorageType.FILE,
+        )
     )
-
-
-async def ensure_exchange(broker: RabbitBroker, settings: Settings) -> None:
-    """Declare the fanout exchange before the first publish.
-
-    The producer knows only the exchange it publishes to; declaring the durable
-    queue and binding it belongs to the consumer, which owns that topology.
-    """
-    await broker.declare_exchange(make_exchange(settings))
 
 
 def to_message_create(message: Message, channel: str) -> MessageCreate:
@@ -50,11 +61,14 @@ def to_message_create(message: Message, channel: str) -> MessageCreate:
 
 
 async def publish_message(
-    broker: RabbitBroker, message: Message, settings: Settings
+    broker: NatsBroker, message: Message, settings: Settings
 ) -> None:
-    """Publish one chat message to the fanout exchange as JSON."""
+    """Publish one chat message to the durable NATS stream as JSON."""
     payload = to_message_create(message, settings.youtube_channel)
     await broker.publish(
-        payload.model_dump(mode="json"), exchange=make_exchange(settings)
+        payload.model_dump(mode="json"),
+        subject=settings.nats_subject,
+        stream=settings.nats_stream,
+        headers={"Nats-Msg-Id": f"{payload.source.name}:{payload.message_id}"},
     )
     logger.info("Published %s from %s", payload.message_id, payload.author_id)

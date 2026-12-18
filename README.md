@@ -1,39 +1,25 @@
 # youtube_consumer
 
-Publishes YouTube live chat messages as JSON to a RabbitMQ `messages` fanout
-exchange. That exchange is the entire scope of this service: it knows nothing
-about queues, bindings, or what consumes the messages. Everything below the
-exchange is owned by downstream services (the `stream_stats_consumer` →
-`stream_stats` pipeline).
+Rust producer: polls YouTube live chat for a channel and publishes each chat message to NATS JetStream
+`CHAT_MESSAGES` (subject `chat.messages.youtube`). Downstream: `stream_stats_consumer` → `stream_stats`.
 
 ```
-youtube_consumer  (YouTubeProvider extracted from termchat)
-    │  publish JSON to fanout  (MessageCreate, source=1/youtube)
-    ▼
-RabbitMQ "messages" fanout exchange  (durable)   ← this service's whole world
-─────────────────────────────────────────────────────────────────────────────
-    │  binding  (fanout → "messages" queue)       ← owned by the consumer
-    ▼
-RabbitMQ "messages" queue  (durable)
-    │
-    ▼
-stream_stats_consumer  (FastStream, AckPolicy.MANUAL)
-    │  POST /api/v1/messages  (Bearer token)
-    ▼
-stream_stats  (FastAPI + asyncpg)  →  PostgreSQL
+YouTube live chat ─► youtube_consumer ─► NATS JetStream CHAT_MESSAGES (chat.messages.youtube)
+                                              └─► stream_stats_consumer ─► stream_stats
 ```
 
-The YouTube provider (poller, ytcfg/continuation bootstrap, reconnect/backoff) is
-extracted from [termchat](../termchat) (GPL-3.0-or-later); the emote tokenization
-and TUI rendering were dropped. Two fields were added so messages map onto the
-`stream_stats` schema:
+## Configuration
 
-- `author_id` — `authorExternalChannelId` from the chat renderer
-- `stream_id` — the resolved live video id (`watch?v=...`)
+- `YOUTUBE_CHANNEL` — channel handle (without `@`); can be overridden with `--channel <handle>`
+- `NATS_URL` — default `nats://app:password@localhost:4222`
+- `NATS_STREAM` — default `CHAT_MESSAGES`
+- `NATS_SUBJECT` — default `chat.messages.youtube`
+- `SENTRY_DSN` — optional, reports to `bugs.gunlinux.ru`
 
-## Queue contract
+If the stream does not exist on startup, the producer declares it:
+subjects `chat.messages.>`, max bytes 1 GiB, max age 7 days, duplicate window 120s, limits retention, file storage.
 
-Payload is the same `MessageCreate` JSON the `stream_stats_consumer` validates:
+## Message format
 
 ```json
 {
@@ -41,52 +27,36 @@ Payload is the same `MessageCreate` JSON the `stream_stats_consumer` validates:
   "source": 1,
   "message_id": "yt-msg-id",
   "author_id": "UC...",
+  "author": "@viewer",
   "stream_id": "watch-video-id",
-  "channel_id": "@channel"
+  "channel_id": "channel"
 }
 ```
 
-`source` is always `1` (youtube). On startup `ensure_exchange` declares only the
-durable `messages` fanout exchange; the producer knows nothing about queues or
-bindings. The consumer owns that topology: `stream_stats_consumer` declares the
-durable `messages` queue and binds it to the exchange before messages are
-consumed (a fanout exchange drops a message with no bound queue). Set
-`amqp_exchange` to change the exchange name.
+`source` is always `1` (youtube). `author_id` falls back to `author` when empty; duplicate suppression uses
+the NATS header `Nats-Msg-Id: YOUTUBE:<message_id>`.
 
-## Setup
-
-```bash
-uv sync --dev
-cp .env.example .env   # set youtube_channel, amqp_dsn (default amqp://user:password@localhost:5672)
-```
-
-RabbitMQ is provided by `../rabbit/run.sh`; the rest of the pipeline is
-`stream_stats_consumer` + `stream_stats` (see `../stream_stats/README.md`).
+System/status messages from the provider are logged, not published. Provider logs `no active stream` and
+`Unable to parse initial video data` at INFO, other failures at WARNING.
 
 ## Run
 
 ```bash
-uv run python -m src --channel <channel>
+cargo run -- --channel <channel>
 # or
-uv run python -m src   # channel from YOUTUBE_CHANNEL env / .env
+cargo run   # channel from YOUTUBE_CHANNEL / .env
 ```
-
-System/error messages from the provider (`Message.system`) are logged, not
-published. Exit via Ctrl+C (SIGINT) or SIGTERM.
 
 ## Development
 
 ```bash
-make dev     # uv sync --dev
-make check   # lint + types + test
+make build
 make test
 make lint
-make types   # mypy
+make format
 ```
 
-## Docker
+## Deployment
 
-```bash
-docker build -t youtube_consumer .
-docker run --env-file .env youtube_consumer
-```
+GitHub Actions (`ci` → `Deploy to Server`) builds `gunlinuxloki/youtube_consumer:<sha7>` and runs
+`.github/deploy.sh` on `time.gunlinux.ru` (`youtube_consumer.service`, env file `/home/loki/youtube_consumer/.env`).
